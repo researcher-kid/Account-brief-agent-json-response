@@ -85,17 +85,22 @@ function addMessage(role, text, opts = {}) {
   const div = document.createElement("div");
   div.className = "msg " + role + (opts.error ? " error" : "");
   if (role === "assistant" && !opts.error) {
-    div.innerHTML = renderMarkdown(text);
+    // JSON mode: the agent replies with one JSON object. Show it pretty-printed.
+    let isJson = false;
+    try { text = JSON.stringify(JSON.parse(text), null, 2); isJson = true; } catch (e) {}
+    div.innerHTML = isJson ? "<pre style='white-space:pre-wrap'>" + esc(text) + "</pre>" : renderMarkdown(text);
     const tools = document.createElement("div");
     tools.className = "tools";
-    tools.innerHTML = '<button data-act="copy">Copy markdown</button><button data-act="download">Download .md</button>';
+    tools.innerHTML = isJson
+      ? '<button data-act="copy">Copy JSON</button><button data-act="download">Download .json</button>'
+      : '<button data-act="copy">Copy markdown</button><button data-act="download">Download .md</button>';
     tools.addEventListener("click", (e) => {
       const act = e.target.dataset.act;
       if (act === "copy") navigator.clipboard.writeText(text);
       if (act === "download") {
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
-        a.download = "account-brief.md";
+        a.href = URL.createObjectURL(new Blob([text], { type: isJson ? "application/json" : "text/markdown" }));
+        a.download = isJson ? "account-brief.json" : "account-brief.md";
         a.click();
         URL.revokeObjectURL(a.href);
       }

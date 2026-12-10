@@ -112,6 +112,17 @@ def get_account(account_id: str) -> dict[str, Any] | None:
     return {k: v for k, v in rows[0].items() if v not in (None, "")}
 
 
+def get_account_by_salesforce_id(sf_id: str) -> dict[str, Any] | None:
+    """Look up by Salesforce ID. Accepts the 15- or 18-character form."""
+    rows = run_query(
+        f"SELECT * FROM {ACCOUNT_VIEW} WHERE Id = :id OR left(Id, 15) = :id15 LIMIT 1",
+        {"id": sf_id, "id15": sf_id[:15]},
+    )
+    if not rows:
+        return None
+    return {k: v for k, v in rows[0].items() if v not in (None, "")}
+
+
 def _guide_order(row: dict[str, Any]) -> int:
     match = re.search(r"-(\d+)$", row["id"])
     return int(match.group(1)) if match else 0

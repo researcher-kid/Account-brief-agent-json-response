@@ -23,7 +23,9 @@ from mlflow.types.responses import (
     ResponsesAgentStreamEvent,
 )
 
-from agent_server import data_access
+from uuid import uuid4
+
+from agent_server import brief_json, data_access
 from agent_server.foundry_auth import EntraTokenAuth, entra_configured
 from agent_server.history import normalize_history_items
 from agent_server.utils import (
@@ -127,6 +129,84 @@ USE_TRAINING_GUIDE = os.getenv("USE_TRAINING_GUIDE", "true").strip().lower() in 
 INSTRUCTIONS = (
     Path(__file__).parent / ("instructions.md" if USE_TRAINING_GUIDE else "instructions_salesforce.md")
 ).read_text(encoding="utf-8")
+
+
+# Output contract. "json" (default): one JSON object per call for the Sales Coach platform, no
+# follow-up questions (see brief_json.py). "markdown": the original conversational brief.
+OUTPUT_FORMAT = os.getenv("OUTPUT_FORMAT", "json").strip().lower()
+AGENT_VERSION = os.getenv("AGENT_VERSION", "account-brief-agent-v2")
+JSON_INSTRUCTIONS = (Path(__file__).parent / "instructions_json.md").read_text(encoding="utf-8")
+
+
+async def _resolve_account(req: dict) -> tuple[dict | None, str | None]:
+    """Salesforce ID first, then the company name. Returns (record, decline_reason)."""
+    if req["salesforceId"]:
+        record = await asyncio.to_thread(data_access.get_account_by_salesforce_id, req["salesforceId"])
+        if record:
+            return record, None
+    if not req["name"]:
+        return None, "no_evidence" if req["salesforceId"] else "insufficient_input"
+    rows = await asyncio.to_thread(data_access.search_accounts, req["name"])
+    more = len(rows) > data_access.MAX_MATCHES
+    row, reason = brief_json.pick_account(rows[: data_access.MAX_MATCHES], req["name"], more)
+    if not row:
+        return None, reason
+    return await asyncio.to_thread(data_access.get_account, row["Id"]), None
+
+
+async def _generate_statements(context: dict) -> dict:
+    agent = Agent(name="Account Brief JSON", instructions=JSON_INSTRUCTIONS, model=MODEL, tools=[])
+    prompt = json.dumps(context, ensure_ascii=False, default=str)
+    error = ""
+    for _ in range(2):
+        message = prompt if not error else f"{prompt}\n\nYour previous reply was rejected ({error}). Return only the JSON object."
+        result = await Runner.run(agent, message)
+        try:
+            return brief_json.parse_model_output(str(result.final_output))
+        except ValueError as exc:
+            error = str(exc)
+    raise RuntimeError(f"Brief generation failed: {error}")
+
+
+async def build_brief_json(user_text: str) -> str:
+    """One request in, one final JSON answer out. Never asks a follow-up question."""
+    req = brief_json.parse_request(user_text)
+    meta = {"model": MODEL, "version": AGENT_VERSION}
+    try:
+        record, reason = await _resolve_account(req)
+        if not record:
+            return json.dumps(brief_json.declined(req, reason or "no_evidence", **meta), ensure_ascii=False)
+        today = date.today().isoformat()
+        guide = await asyncio.to_thread(data_access.get_training_guide) if USE_TRAINING_GUIDE else None
+        citations = brief_json.build_citations(record, guide, req, today)
+        context = {
+            "request": {k: req[k] for k in ("audience", "user", "opportunity") if req.get(k)}
+            | {"account": {"name": req["name"], "salesforceId": req["salesforceId"]}},
+            "today": today,
+            "account_record": record,
+            "training_guide": guide,
+            "citations": {
+                cid: {"title": c["title"], "source": c["source"], "updated": c["updated"], "use": c["claimUse"]}
+                for cid, c in citations.items()
+            },
+        }
+        model_out = await _generate_statements(context)
+        result = brief_json.assemble(
+            model_out, request=req, record=record, citations=citations, **meta
+        )
+    except Exception:
+        logger.exception("Account brief generation failed")
+        raise
+    return json.dumps(result, ensure_ascii=False)
+
+
+def _text_item(text: str) -> dict:
+    return {
+        "type": "message",
+        "id": str(uuid4()),
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
 
 
 def _tool_error(name: str, exc: Exception) -> str:
@@ -245,6 +325,9 @@ def create_agent(mcp_servers: list[McpServer] | None = None) -> Agent:
 async def invoke_handler(request: ResponsesAgentRequest) -> ResponsesAgentResponse:
     if session_id := get_session_id(request):
         mlflow.update_current_trace(metadata={"mlflow.trace.session": session_id})
+    if OUTPUT_FORMAT == "json":
+        text = brief_json.extract_user_text([i.model_dump() for i in request.input])
+        return ResponsesAgentResponse(output=[_text_item(await build_brief_json(text))])
     # The agent runs inside an AsyncExitStack so any MCP servers stay open for the whole
     # request. To give the agent MCP tools, connect them with connect_healthy_mcp_servers,
     # which health-checks each server so one unavailable server can't crash the request
@@ -267,15 +350,19 @@ async def stream_handler(
 ) -> AsyncGenerator[ResponsesAgentStreamEvent, None]:
     if session_id := get_session_id(request):
         mlflow.update_current_trace(metadata={"mlflow.trace.session": session_id})
-    # The agent runs inside an AsyncExitStack so any MCP servers stay open for the whole
-    # request. To give the agent MCP tools, connect them with connect_healthy_mcp_servers,
-    # which health-checks each server so one unavailable server can't crash the request
-    # (the Agents SDK lists each server's tools lazily inside Runner.run):
-    #   servers, unavailable = await connect_healthy_mcp_servers(
-    #       stack, [await init_mcp_server(WorkspaceClient())])
-    #   agent = create_agent(mcp_servers=servers)
-    # WorkspaceClient() uses service principal credentials; use get_user_workspace_client()
-    # for on-behalf-of user authentication.
+    if OUTPUT_FORMAT == "json":
+        # One final answer: the JSON is only valid once complete, so emit it as a single message.
+        text = brief_json.extract_user_text([i.model_dump() for i in request.input])
+        item = _text_item(await build_brief_json(text))
+        yield ResponsesAgentStreamEvent(
+            type="response.output_text.delta",
+            item_id=item["id"],
+            content_index=0,
+            output_index=0,
+            delta=item["content"][0]["text"],
+        )
+        yield ResponsesAgentStreamEvent(type="response.output_item.done", item=item)
+        return
     async with AsyncExitStack() as stack:
         agent = create_agent()
         messages = normalize_history_items([i.model_dump() for i in request.input])

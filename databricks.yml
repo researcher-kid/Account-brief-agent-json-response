@@ -38,6 +38,13 @@ resources:
           - name: USE_TRAINING_GUIDE
             value: "true"
 
+          # --- Output: one JSON object per call for the Sales Coach platform ---
+          # Set OUTPUT_FORMAT=markdown for the original conversational brief.
+          - name: OUTPUT_FORMAT
+            value: "json"
+          - name: AGENT_VERSION
+            value: "account-brief-agent-v2"
+
       resources:
         - name: 'experiment'
           experiment:

@@ -23,3 +23,7 @@ env:
     value: "bronze_mdsales_dev.salescoach.account_brief_test_view"
   - name: USE_TRAINING_GUIDE
     value: "true"
+  - name: OUTPUT_FORMAT
+    value: "json"
+  - name: AGENT_VERSION
+    value: "account-brief-agent-v2"
