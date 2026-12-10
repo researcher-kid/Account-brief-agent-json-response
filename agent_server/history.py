@@ -29,13 +29,29 @@ def normalize_history_items(messages: list[dict]) -> list[dict]:
     """
     normalized: list[dict] = []
     for m in messages:
-        if m.get("type") != "message" or m.get("role") != "assistant":
+        m_type = m.get("type")
+        item_id = m.get("id")
+        # The chat UI re-keys replayed items with its own UUIDs. The Responses API rejects
+        # item ids that lack the provider prefix ("Expected an ID that begins with 'fc'"),
+        # so strip ids from tool-call items (call_id, which links call to output, is kept)
+        # and drop reasoning items whose id is not a provider-issued "rs" id.
+        if m_type in ("function_call", "function_call_output"):
+            if item_id is not None and not str(item_id).startswith("fc"):
+                m = {k: v for k, v in m.items() if k != "id"}
+            normalized.append(m)
+            continue
+        if m_type == "reasoning":
+            if item_id is None or str(item_id).startswith("rs"):
+                normalized.append(m)
+            continue
+        if m_type != "message" or m.get("role") != "assistant":
             normalized.append(m)
             continue
         content = m.get("content")
+        foreign_id = item_id is not None and not str(item_id).startswith("msg")
         if isinstance(content, str):
             normalized.append({"role": "assistant", "content": content})
-        elif isinstance(content, list) and "id" not in m:
+        elif isinstance(content, list) and ("id" not in m or foreign_id):
             text = "\n".join(
                 part.get("text", "")
                 for part in content

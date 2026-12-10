@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account Brief - Local Test</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #1f2933; --muted: #6b7280; --line: #dde1e7;
+    --accent: #1a3a6b; --accent-text: #ffffff; --user: #e8eef8; --err: #b42318; --ok: #1a7f37;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c; --card: #1b2129; --text: #e6e9ee; --muted: #9aa4b2; --line: #2d3641;
+      --accent: #5b8def; --accent-text: #0b1220; --user: #22304a; --err: #ff8a80; --ok: #56d364;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--card);
+           display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; flex: 1; min-width: 200px; }
+  .status { font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--err);
+         margin-right: 6px; }
+  .dot.up { background: var(--ok); }
+  main { max-width: 920px; margin: 0 auto; padding: 16px; }
+  .composer { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  .composer input { flex: 1; min-width: 220px; padding: 11px 12px; font: inherit; color: var(--text);
+                    background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--card); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .hint { color: var(--muted); font-size: 13px; margin: -8px 0 16px; }
+  .msg { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+         padding: 12px 16px; margin-bottom: 12px; overflow-x: auto; }
+  .msg.user { background: var(--user); margin-left: auto; max-width: 70%; padding: 8px 14px; }
+  .msg.error { border-color: var(--err); color: var(--err); white-space: pre-wrap; }
+  .msg h1, .msg h2 { font-size: 17px; margin: 18px 0 8px; }
+  .msg h1 { font-size: 20px; margin-top: 4px; }
+  .msg table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+  .msg th, .msg td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  .msg th { background: var(--bg); }
+  .msg span { font-size: .85em; }
+  .msg pre { white-space: pre-wrap; }
+  .tools { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .tools button { padding: 5px 10px; font-size: 13px; }
+  .quick { display: flex; gap: 8px; flex-wrap: wrap; margin: -4px 0 12px; }
+  .pending { color: var(--muted); font-style: italic; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Account Brief agent - local test</h1>
+  <span class="status"><span id="dot" class="dot"></span><span id="statusText">checking backend...</span></span>
+  <button id="reset">New conversation</button>
+</header>
+<main>
+  <form class="composer" id="form">
+    <input id="input" autocomplete="off" placeholder="Company name, e.g. United Oil" autofocus>
+    <button class="primary" id="send" type="submit">Generate brief</button>
+  </form>
+  <p class="hint">Enter a company name. If several accounts match, choose one with the buttons or by typing its number. A full brief can take 30-90 seconds.</p>
+  <div id="chat"></div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script>
+const messages = [];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function renderMarkdown(md) {
+  // Model output is treated as untrusted: render rich text only when both libraries loaded.
+  if (window.marked && window.DOMPurify) {
+    return DOMPurify.sanitize(marked.parse(md, { breaks: false }));
+  }
+  return "<pre>" + esc(md) + "</pre>";
+}
+
+function addMessage(role, text, opts = {}) {
+  const div = document.createElement("div");
+  div.className = "msg " + role + (opts.error ? " error" : "");
+  if (role === "assistant" && !opts.error) {
+    div.innerHTML = renderMarkdown(text);
+    const tools = document.createElement("div");
+    tools.className = "tools";
+    tools.innerHTML = '<button data-act="copy">Copy markdown</button><button data-act="download">Download .md</button>';
+    tools.addEventListener("click", (e) => {
+      const act = e.target.dataset.act;
+      if (act === "copy") navigator.clipboard.writeText(text);
+      if (act === "download") {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+        a.download = "account-brief.md";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
+    });
+    div.appendChild(tools);
+  } else {
+    div.textContent = text;
+  }
+  $("chat").appendChild(div);
+  div.scrollIntoView({ behavior: "smooth", block: "start" });
+  return div;
+}
+
+function addQuickReplies(text) {
+  if (!/select|choose|which/i.test(text)) return;
+  const options = [...text.matchAll(/^\s*(\d+)[\).]\s+(.+)$/gm)].slice(0, 10);
+  if (options.length < 2) return;
+  const wrap = document.createElement("div");
+  wrap.className = "quick";
+  for (const [, num, label] of options) {
+    const b = document.createElement("button");
+    b.textContent = num + ". " + label.replace(/[*_`]/g, "").split(/\s[-—]\s/)[0].slice(0, 50);
+    b.addEventListener("click", () => { wrap.remove(); send(num); });
+    wrap.appendChild(b);
+  }
+  $("chat").appendChild(wrap);
+}
+
+let busy = false;
+let backendUp = false;
+function refreshControls() {
+  $("send").disabled = busy || !backendUp;
+  $("input").disabled = busy;
+  $("send").title = backendUp ? "" : "Waiting for the agent backend to start...";
+}
+function setBusy(value) {
+  busy = value;
+  refreshControls();
+}
+
+async function send(text) {
+  text = text.trim();
+  if (!text || busy || !backendUp) return;
+  document.querySelectorAll(".quick").forEach((q) => q.remove());
+  messages.push({ role: "user", content: text });
+  const userBubble = addMessage("user", text);
+  let ok = false;
+  setBusy(true);
+  const pending = document.createElement("div");
+  pending.className = "msg pending";
+  $("chat").appendChild(pending);
+  const started = Date.now();
+  const timer = setInterval(() => {
+    pending.textContent = "Working... " + Math.round((Date.now() - started) / 1000) + "s";
+  }, 500);
+  try {
+    const res = await fetch("/api/invoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: messages }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+    const reply = (data.output || [])
+      .filter((o) => o.type === "message")
+      .flatMap((o) => o.content || [])
+      .map((c) => c.text || "")
+      .join("\n")
+      .trim();
+    if (!reply) throw new Error("The agent returned no message.");
+    messages.push({ role: "assistant", content: reply });
+    pending.remove();
+    addMessage("assistant", reply);
+    addQuickReplies(reply);
+    ok = true;
+  } catch (err) {
+    pending.remove();
+    messages.pop();
+    userBubble.remove(); // drop the failed message and put the text back so retry is one click
+    addMessage("assistant", "Error: " + err.message, { error: true });
+  } finally {
+    clearInterval(timer);
+    setBusy(false);
+    $("input").value = ok ? "" : text;
+    $("input").focus();
+  }
+}
+
+$("form").addEventListener("submit", (e) => { e.preventDefault(); send($("input").value); });
+$("reset").addEventListener("click", () => { messages.length = 0; $("chat").innerHTML = ""; $("input").focus(); });
+
+async function checkHealth() {
+  try {
+    backendUp = (await (await fetch("/api/health")).json()).backend;
+    $("dot").className = "dot" + (backendUp ? " up" : "");
+    $("statusText").textContent = backendUp ? "agent backend running" : "agent backend starting... (port 8000)";
+  } catch {
+    backendUp = false;
+    $("dot").className = "dot";
+    $("statusText").textContent = "test server not reachable";
+  }
+  refreshControls();
+}
+refreshControls();
+checkHealth();
+setInterval(checkHealth, 5000);
+</script>
+</body>
+</html>

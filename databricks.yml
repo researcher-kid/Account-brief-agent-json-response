@@ -1,11 +1,12 @@
 bundle:
-  name: agent_openai_agents_sdk
+  name: client_acc_brief_agent
 
+# See CLIENT_DEPLOY.md.
 resources:
   apps:
-    agent_openai_agents_sdk:
-      name: "agent-openai-agents-sdk"
-      description: "OpenAI Agents SDK agent application"
+    client_acc_brief_agent:
+      name: "agent-account-brief-json"
+      description: "Nuclear PPA Account Brief agent"
       source_code_path: ./
       config:
         command: ["uv", "run", "start-app"]
@@ -22,20 +23,36 @@ resources:
             value: "300"
           - name: MLFLOW_EXPERIMENT_ID
             value_from: "experiment"
-          - name: LLM_MODEL
-            value_from: "llm-endpoint"
+          - name: DATABRICKS_WAREHOUSE_ID
+            value_from: "sql-warehouse"
 
-      # Resources which this app has access to
+          # --- Model: Databricks-hosted Claude endpoint (no Foundry / Entra needed) ---
+          - name: AGENT_MODEL
+            value: "databricks-claude-sonnet-5-5"
+
+          # --- Data (Unity Catalog) ---
+          - name: ACCOUNT_VIEW
+            value: "bronze_mdsales_dev.salescoach.account_brief_test_view"
+          # The Nuclear PPA Training Guide ships with the app (agent_server/training_guide.md).
+          # No GUIDE_TABLE needed. Set GUIDE_SOURCE=table only to read it from Unity Catalog.
+          - name: USE_TRAINING_GUIDE
+            value: "true"
+
       resources:
         - name: 'experiment'
           experiment:
-            experiment_id: ""
-            permission: 'CAN_MANAGE'
+            experiment_id: "1974859485127240"
+            permission: 'CAN_EDIT'
 
-        # NOTE: grants the app's service principal CAN_QUERY on the LLM endpoint so
-        # the deployed app (and UI-created apps via manifest.yaml) can call the model
-        # without a manual grant. The agent reads its model from this resource
-        # (LLM_MODEL), so to change the model, change the name below.
+        # SQL warehouse the agent uses to read the account view and training guide.
+        # The app's service principal also needs Unity Catalog grants (see CLIENT_DEPLOY.md).
+        - name: 'sql-warehouse'
+          sql_warehouse:
+            id: 'e2b88ac184419e17'
+            permission: 'CAN_USE'
+
+        # Databricks-hosted Claude endpoint the agent calls. Grants the app service principal
+        # permission to query it.
         - name: 'llm-endpoint'
           serving_endpoint:
             name: 'databricks-claude-sonnet-5-5'
@@ -45,14 +62,15 @@ targets:
   dev:
     mode: development
     default: true
-    # workspace:
-    #   host: https://...
+    workspace:
+      host: https://adb-7405618529661339.19.azuredatabricks.net
 
   prod:
     mode: production
-    # workspace:
-    #   host: https://...
+    workspace:
+      host: https://adb-7405618529661339.19.azuredatabricks.net
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     resources:
       apps:
-        agent_openai_agents_sdk:
-          name: agent-openai-agents-sdk
+        client_acc_brief_agent:
+          name: agent-account-brief-json

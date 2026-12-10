@@ -105,6 +105,48 @@ class NormalizeHistoryItemsTest(unittest.TestCase):
         ]
         self.assertEqual(normalize_history_items(messages), messages)
 
+    def test_uuid_ids_on_tool_call_items_are_stripped(self):
+        # The chat UI replays tool items with its own UUID ids; the Responses API
+        # requires "fc"-prefixed ids, so the id is dropped and call_id is kept.
+        messages = [
+            {
+                "type": "function_call",
+                "id": "43e5f176-5788-4d70-a78c-2884cd017f2e",
+                "call_id": "call_1",
+                "name": "search_accounts",
+                "arguments": "{}",
+            },
+            {
+                "type": "function_call_output",
+                "id": "9c1d2b7e-0000-4000-8000-000000000000",
+                "call_id": "call_1",
+                "output": "{}",
+            },
+        ]
+        out = normalize_history_items(messages)
+        self.assertTrue(all("id" not in item for item in out))
+        self.assertEqual([i["call_id"] for i in out], ["call_1", "call_1"])
+
+    def test_provider_issued_fc_id_is_kept(self):
+        messages = [
+            {"type": "function_call", "id": "fc_abc", "call_id": "c", "name": "n", "arguments": "{}"}
+        ]
+        self.assertEqual(normalize_history_items(messages), messages)
+
+    def test_uuid_id_assistant_message_collapsed_and_foreign_reasoning_dropped(self):
+        messages = [
+            {"type": "reasoning", "id": "1111-uuid", "summary": []},
+            {
+                "type": "message",
+                "role": "assistant",
+                "id": "2222-uuid",
+                "content": [{"type": "output_text", "text": "reply"}],
+            },
+        ]
+        self.assertEqual(
+            normalize_history_items(messages), [{"role": "assistant", "content": "reply"}]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

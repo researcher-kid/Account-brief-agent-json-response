@@ -1,5 +1,6 @@
+# Used only when the app is created/deployed from the Databricks UI instead of the bundle.
+# Prefer databricks.yml. Resource keys must match the app's resources (experiment, sql-warehouse, llm-endpoint).
 command: ["uv", "run", "start-app"]
-# databricks apps listen by default on port 8000
 
 env:
   - name: MLFLOW_TRACKING_URI
@@ -14,5 +15,11 @@ env:
     value: "300"
   - name: MLFLOW_EXPERIMENT_ID
     valueFrom: "experiment"
-  - name: LLM_MODEL
-    valueFrom: "llm-endpoint"
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: "sql-warehouse"
+  - name: AGENT_MODEL
+    value: "databricks-claude-sonnet-5-5"
+  - name: ACCOUNT_VIEW
+    value: "bronze_mdsales_dev.salescoach.account_brief_test_view"
+  - name: USE_TRAINING_GUIDE
+    value: "true"
