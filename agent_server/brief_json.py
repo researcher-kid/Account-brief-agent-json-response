@@ -37,6 +37,10 @@ FIELDS_TO_CONFIRM: dict[str, str] = {
     "guarantee": "Is a parent or affiliate guarantee available or required?",
 }
 
+# Optional top-level blocks (names fixed by the platform contract).
+OVERVIEW_FIELDS = ("summary", "typical_term", "commodity", "target_customers", "key_value")
+MAX_LIST = 10
+
 LABELS = ("fact", "hypothesis")
 DECLINE_REASONS = (
     "no_evidence",
@@ -155,7 +159,7 @@ def build_citations(
             "source": "Salesforce Account",
             "updated": updated,
             "scope": "account",
-            "confidence": "confirmed",
+            "confidence": "verified",
             "excerpt": excerpt,
             "documentId": sf_id,
             "accessDecision": {"decision": "allowed", "reason": "Account record visible to the requesting audience."},
@@ -172,7 +176,7 @@ def build_citations(
             "source": "Sales Coach Training Guide",
             "updated": g_updated,
             "scope": "global",
-            "confidence": "confirmed",
+            "confidence": "verified",
             "excerpt": "Qualification rules, discovery questions, objections and conversation sequence.",
             "documentId": "nuclear-ppa-sales-coach-training-guide",
             "accessDecision": {"decision": "allowed", "reason": "Shared coaching content."},
@@ -187,7 +191,7 @@ def build_citations(
             "source": "Sales Coach request",
             "updated": today,
             "scope": "opportunity",
-            "confidence": "unverified",
+            "confidence": "needs_review",
             "excerpt": json.dumps(request["opportunity"], ensure_ascii=False)[:400],
             "documentId": "request-opportunity",
             "accessDecision": {"decision": "allowed", "reason": "Supplied by the requesting user."},
@@ -236,6 +240,20 @@ def _statements(raw: Any, allowed: set[str]) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
     return [s for s in (_statement(r, allowed) for r in raw) if s]
+
+
+def _rows(raw: Any, fields: tuple[str, ...], allowed: set[str]) -> list[dict[str, Any]]:
+    """Rows of {"field", "statements"}: known fields only, one row per field, at most len(fields)."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("field") not in fields or item["field"] in seen:
+            continue
+        stmts = _statements(item.get("statements"), allowed)
+        if stmts:
+            seen.add(item["field"])
+            rows.append({"field": item["field"], "statements": stmts})
+    return rows[: len(fields)]
 
 
 def declined(request: dict[str, Any], reason: str, message: str | None = None, account: dict | None = None,
@@ -303,8 +321,12 @@ def assemble(
 
     meeting = _statements(model_out.get("meetingPreparation"), allowed)
 
+    talking_points = _statements(model_out.get("talkingPoints"), allowed)[:MAX_LIST]
+    next_steps = _statements(model_out.get("nextSteps"), allowed)[:MAX_LIST]
+    overview = _rows(model_out.get("nuclearPpaOverview"), OVERVIEW_FIELDS, allowed)
+
     # Nothing usable at all (not even a cited hypothesis): decline instead of an empty brief.
-    has_content = meeting or any(s["statements"] for s in sections) or any(f["knownFacts"] for f in fields_to_confirm)
+    has_content = meeting or talking_points or next_steps or overview or any(s["statements"] for s in sections) or any(f["knownFacts"] for f in fields_to_confirm)
     if not has_content:
         return declined(request, "no_evidence", None, account, **meta)
 
@@ -315,6 +337,11 @@ def assemble(
             gaps.append({"gapId": f"gap-{len(gaps) + 1}", "text": text.strip()})
 
     used: set[str] = set()
+    for st in talking_points + next_steps:
+        used.update(st["citationIds"])
+    for row in overview:
+        for st in row["statements"]:
+            used.update(st["citationIds"])
     for s in sections:
         for st in s["statements"]:
             used.update(st["citationIds"])
@@ -324,7 +351,7 @@ def assemble(
         for st in f["knownFacts"]:
             used.update(st["citationIds"])
 
-    return {
+    out: dict[str, Any] = {
         "schemaVersion": SCHEMA_VERSION,
         "correlationId": request["correlationId"],
         "agent": {"name": AGENT_NAME, "version": version, "model": model},
@@ -336,3 +363,11 @@ def assemble(
         "knownGaps": gaps,
         "citations": [c for cid, c in citations.items() if cid in used],
     }
+    # Optional blocks are omitted when empty so the page shows "No evidence found".
+    if talking_points:
+        out["talkingPoints"] = talking_points
+    if next_steps:
+        out["nextSteps"] = next_steps
+    if overview:
+        out["nuclearPpaOverview"] = overview
+    return out

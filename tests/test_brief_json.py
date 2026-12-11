@@ -136,3 +136,39 @@ def test_declined_envelope_echoes_correlation_id():
     assert out["status"] == "declined" and out["correlationId"] == "c-1"
     assert out["declined"]["reason"] == "insufficient_input" and out["citations"] == []
     assert "sections" not in out
+
+
+def test_confidence_uses_contract_values():
+    c = bj.build_citations(RECORD, GUIDE, _req(opportunity={"stage": "x"}), "2026-12-10")
+    assert c[RECORD["Id"]]["confidence"] == "verified"
+    assert c["training-guide"]["confidence"] == "verified"
+    assert c["request-opportunity"]["confidence"] == "needs_review"
+
+
+def test_optional_blocks_validated_and_capped():
+    g = ("training-guide",)
+    out = bj.assemble(
+        {
+            "talkingPoints": [_st("Open with sustainability.", "hypothesis", g)] * 12 + [_st("Bad", ids=("nope",))],
+            "nextSteps": [_st("Book a discovery call.", "hypothesis", g), _st("Costs $5 per MWh", "hypothesis", g)],
+            "nuclearPpaOverview": [
+                {"field": "summary", "statements": [_st("Long-term clean power.", "fact", g)]},
+                {"field": "summary", "statements": [_st("Duplicate row.", "fact", g)]},
+                {"field": "bogus", "statements": [_st("Unknown field.", "fact", g)]},
+                {"field": "commodity", "statements": [_st("Uncited.", ids=("nope",))]},
+            ],
+        },
+        request=_req(), record=RECORD, citations=_citations(), **META,
+    )
+    assert out["status"] == "ok"
+    assert len(out["talkingPoints"]) == 10
+    assert [s["text"] for s in out["nextSteps"]] == ["Book a discovery call."]
+    assert [r["field"] for r in out["nuclearPpaOverview"]] == ["summary"]
+    assert {c["id"] for c in out["citations"]} == {"training-guide"}
+    assert "accountSnapshot" not in out and "opportunityScore" not in out
+
+
+def test_empty_optional_blocks_are_omitted():
+    out = bj.assemble({"meetingPreparation": [_st("Ask about load.", "hypothesis")]},
+                      request=_req(), record=RECORD, citations=_citations(), **META)
+    assert not {"talkingPoints", "nextSteps", "nuclearPpaOverview"} & set(out)
