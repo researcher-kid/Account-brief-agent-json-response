@@ -4,6 +4,7 @@ from scripts.app_diagnostics import install_diagnostics  # noqa: E402
 
 install_diagnostics()
 
+import logging
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -22,7 +23,10 @@ agent_server = AgentServer("ResponsesAgent", enable_chat_proxy=True)
 app = agent_server.app  # noqa: F841
 app.add_middleware(RequestValidationMiddleware, validate=check_request_limits)
 app.add_middleware(SecurityMiddleware)
-setup_mlflow_git_based_version_tracking()
+try:
+    setup_mlflow_git_based_version_tracking()
+except Exception as exc:  # tracing is optional: never block the agent from starting
+    logging.getLogger(__name__).warning("MLflow version tracking disabled: %s", exc)
 
 
 def main():
